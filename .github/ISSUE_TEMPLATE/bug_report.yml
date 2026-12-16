@@ -1,0 +1,68 @@
+name: Bug report
+description: Something on the console, the case or the build does not work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! You can write in English or Portuguese (pode escrever em português).
+
+        Problems with the game picker itself go to
+        [RetroBay Fusion](https://github.com/diegofaraujo/retrobay-fusion/issues/new/choose).
+        Please do not attach or link game ROMs or BIOS files. Security problems go to the
+        [security policy](https://github.com/diegofaraujo/retrobay-play/security/policy), not here.
+  - type: dropdown
+    id: area
+    attributes:
+      label: What part is it about?
+      options:
+        - Games and emulators (RetroArch, cores)
+        - Controllers and Bluetooth
+        - Picture or sound on the TV
+        - Turning on and off
+        - The 3D-printed case
+        - Building or installing (scripts, Docker, SD card)
+        - Documentation
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen
+      placeholder: |
+        1. Turn the console on with ...
+        2. Open the game ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The commit you used, from `git rev-parse --short HEAD`.
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware
+      description: Board revision, power supply, TV, controllers, and for the case the printer and material.
+      placeholder: BeagleBone Black Rev A5C, 5 V 2 A power supply, PS4 controller over Bluetooth
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: For example, `journalctl -b -t retrobay-fusion` on the board.
+      render: text
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Screenshots or photos

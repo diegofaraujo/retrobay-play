@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/diegofaraujo/retrobay-play/security/advisories/new
+    about: Please report security problems privately, not in a public issue.
+  - name: Problems with the game picker
+    url: https://github.com/diegofaraujo/retrobay-fusion/issues/new/choose
+    about: The menu where the kids choose a game is RetroBay Fusion, in its own repository.
