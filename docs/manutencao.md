@@ -52,7 +52,7 @@ Enquanto esse comando estiver rodando, o `apt` da placa funciona se for configur
 | `~/games/{cps1,cps2,neogeo}/names.txt` | Nome de cada jogo de arcade (`arquivo<TAB>nome`) |
 | `~/games/saves/`, `~/games/states/` | Saves de bateria e estados salvos (save states) |
 | `~/games/bios/` | BIOS opcionais (o PS1 roda sem, mas alguns jogos precisam) |
-| `~/.config/retrobay-fusion/` | Favoritos, últimos jogados e último console/jogo escolhido (`favorites.txt`, `recent.txt`, `state.txt`); idioma da tela em `config.txt` (`language=pt-BR`) |
+| `~/.config/retrobay-fusion/` | Favoritos, últimos jogados e último console/jogo escolhido (`favorites.txt`, `recent.txt`, `state.txt`); idioma da tela e nome do videogame em `config.txt` (`language=pt-BR`, `name=RetroBay Play`) |
 | `~/.config/retroarch/retroarch.cfg` | Configuração do RetroArch |
 | `~/.config/retroarch/cores/` | Emuladores (núcleos libretro) compilados no PC |
 | `~/.config/retroarch/autoconfig/` | Perfil do controle (`Wireless Controller (PS4).cfg`) |
@@ -160,7 +160,7 @@ Use `RETROBAY_FUSION_LANG=pt-BR` (ou `en`, `es`) para escolher o idioma das tela
 
 ### Idioma da tela
 
-Os textos ficam em `menu/data/lang/` (instalados em `/usr/local/share/retrobay-fusion/lang/`): `pt-BR.txt`, `en.txt` e `es.txt`. O idioma vem, nesta ordem, de `RETROBAY_FUSION_LANG`, da linha `language=` em `~/.config/retrobay-fusion/config.txt` ou do idioma do sistema (`LANG`). Na nossa placa, `config.txt` fixa `language=pt-BR`.
+Os textos ficam em `menu/data/lang/` (instalados em `/usr/local/share/retrobay-fusion/lang/`): `pt-BR.txt`, `en.txt` e `es.txt`. O idioma vem, nesta ordem, de `RETROBAY_FUSION_LANG`, da linha `language=` em `~/.config/retrobay-fusion/config.txt` ou do idioma do sistema (`LANG`). Na nossa placa, `config.txt` fixa `language=pt-BR` e `name=RetroBay Play` (o nome que aparece ao ligar, no topo da tela inicial e ao desligar).
 
 O menu do PS durante o jogo segue o mesmo idioma: a tela grava `~/.config/retrobay-fusion/retroarch-lang.cfg` com o `user_language` do RetroArch e o passa junto com o `retroarch-game.cfg`.
 
@@ -255,10 +255,12 @@ Os controles clones de PS4 pedem o canal do controle antes de a ligação ficar 
 
 ### 8. A tela das crianças
 
-O `scripts/deploy-menu.sh` instala e liga a tela (veja [Instalar uma versão nova na placa](#instalar-uma-versão-nova-na-placa)). Para fixar o idioma da tela:
+O `scripts/deploy-menu.sh` instala e liga a tela (veja [Instalar uma versão nova na placa](#instalar-uma-versão-nova-na-placa)). Depois, defina o idioma da tela e o nome do videogame:
 
 ```bash
-mkdir -p ~/.config/retrobay-fusion && echo language=pt-BR > ~/.config/retrobay-fusion/config.txt
+mkdir -p ~/.config/retrobay-fusion
+printf 'language=pt-BR\nname=RetroBay Play\n' > ~/.config/retrobay-fusion/config.txt
+sudo systemctl restart retrobay-fusion
 ```
 
 ### 9. Jogos

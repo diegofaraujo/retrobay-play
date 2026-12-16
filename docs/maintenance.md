@@ -52,7 +52,7 @@ While that command runs, `apt` on the board works if it is told to use the proxy
 | `~/games/{cps1,cps2,neogeo}/names.txt` | The name of each arcade game (`file<TAB>name`) |
 | `~/games/saves/`, `~/games/states/` | Battery saves and save states |
 | `~/games/bios/` | Optional BIOS files (PS1 runs without, but some games need them) |
-| `~/.config/retrobay-fusion/` | Favorites, recently played and the last console/game chosen (`favorites.txt`, `recent.txt`, `state.txt`); the screen's language in `config.txt` (`language=pt-BR`) |
+| `~/.config/retrobay-fusion/` | Favorites, recently played and the last console/game chosen (`favorites.txt`, `recent.txt`, `state.txt`); the screen's language and the console's name in `config.txt` (`language=pt-BR`, `name=RetroBay Play`) |
 | `~/.config/retroarch/retroarch.cfg` | RetroArch settings |
 | `~/.config/retroarch/cores/` | Emulators (libretro cores) built on the PC |
 | `~/.config/retroarch/autoconfig/` | Controller profile (`Wireless Controller (PS4).cfg`) |
@@ -160,7 +160,7 @@ Use `RETROBAY_FUSION_LANG=en` (or `pt-BR`, `es`) to see the screens in another l
 
 ### The screen's language
 
-The texts are in `menu/data/lang/` (installed in `/usr/local/share/retrobay-fusion/lang/`): `pt-BR.txt`, `en.txt` and `es.txt`. The language comes, in this order, from `RETROBAY_FUSION_LANG`, from the `language=` line in `~/.config/retrobay-fusion/config.txt`, or from the system language (`LANG`). On our board, `config.txt` sets `language=pt-BR`.
+The texts are in `menu/data/lang/` (installed in `/usr/local/share/retrobay-fusion/lang/`): `pt-BR.txt`, `en.txt` and `es.txt`. The language comes, in this order, from `RETROBAY_FUSION_LANG`, from the `language=` line in `~/.config/retrobay-fusion/config.txt`, or from the system language (`LANG`). On our board, `config.txt` sets `language=pt-BR` and `name=RetroBay Play` (the name shown when the console turns on, at the top of the home screen and when turning off).
 
 The PS menu during a game follows the same language: the screen writes `~/.config/retrobay-fusion/retroarch-lang.cfg` with RetroArch's `user_language` and passes it along with `retroarch-game.cfg`.
 
@@ -255,10 +255,12 @@ PS4-style clone controllers ask for the controller channel before the link is en
 
 ### 8. The kids' screen
 
-`scripts/deploy-menu.sh` installs and enables it (see [Installing a new build on the board](#installing-a-new-build-on-the-board)). To pin the screen's language:
+`scripts/deploy-menu.sh` installs and enables it (see [Installing a new build on the board](#installing-a-new-build-on-the-board)). Then set the screen's language and the console's name:
 
 ```bash
-mkdir -p ~/.config/retrobay-fusion && echo language=pt-BR > ~/.config/retrobay-fusion/config.txt
+mkdir -p ~/.config/retrobay-fusion
+printf 'language=pt-BR\nname=RetroBay Play\n' > ~/.config/retrobay-fusion/config.txt
+sudo systemctl restart retrobay-fusion
 ```
 
 ### 9. Games

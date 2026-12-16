@@ -10,7 +10,7 @@ Guia rápido para a família: como ligar, escolher um jogo, conectar um controle
 
 1. Confira se a fonte (5 V, plugue redondo) e o cabo HDMI estão ligados na caixinha e na TV.
 2. Aperte o botão **POWER** da caixinha (o pininho impresso na tampa).
-3. Espere a tela **"Vamos jogar!"** aparecer. Primeiro aparece o logotipo da Beagle e algumas letrinhas do Linux; isso é normal e leva perto de um minuto.
+3. Espere a tela **"Vamos jogar!"** aparecer. Primeiro aparece o logotipo da Beagle e algumas letrinhas do Linux; isso é normal e leva perto de um minuto. Logo antes, o nome **RetroBay Play** aparece grande por um instante.
 4. Aperte o botão **PS** no meio do controle para ele se conectar. A luz do controle fica acesa e parada quando ele está conectado.
 
 > A tela inicial mostra embaixo uma bolinha colorida para cada controle conectado, da mesma cor da luz dele: azul = jogador 1, vermelho = jogador 2. Se não houver nenhum, aparece "Nenhum controle".
@@ -102,7 +102,7 @@ O mesmo caminho serve para um controle que já foi conectado antes e parou de fu
 
 ## 7. Desligar
 
-**Pelo menu:** escolha o cartão **Desligar**, aperte **✕** e depois **Confirmar**. A tela mostra "Até a próxima!" e apaga.
+**Pelo menu:** escolha o cartão **Desligar** e aperte **✕**. Na pergunta "Desligar o RetroBay Play?", vá para **Sim** (seta para a direita) e aperte **✕** de novo. A tela mostra "Até a próxima!" e apaga.
 
 **Pelo botão:** aperte **POWER** uma vez (rápido). O efeito é o mesmo.
 
