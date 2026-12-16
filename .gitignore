@@ -1,0 +1,24 @@
+# Never in the repository: games, system images, downloads and build output.
+/jogos/
+/games/
+/images/
+/homebrew/downloads/
+/homebrew/organizado/
+/build/src/
+/build/out/
+/build/logs/
+
+# Personal notes (kept only on the author's machine)
+/docs/historia/
+
+# SSH: the board's host key and any key material
+/.known_hosts_beagle
+*.pem
+*_ed25519
+*_rsa
+id_*
+
+# Editors and OS
+*~
+*.swp
+.DS_Store

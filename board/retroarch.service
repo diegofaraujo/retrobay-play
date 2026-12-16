@@ -1,0 +1,35 @@
+# Alternative to RetroBay Fusion: opens the full RetroArch on the HDMI screen (tty1) when the board
+# boots, like a console. Only one of the two can be enabled (they conflict).
+# Install: /etc/systemd/system/retroarch.service; "systemctl enable retroarch" and
+# "systemctl disable getty@tty1" (the text login on the main screen goes away; SSH stays the same,
+# and Ctrl+Alt+F2 on a USB keyboard still opens a text login).
+#
+# RetroArch is the one built here (build/build-retroarch.sh), in /usr/local/bin, with the "kmsfb"
+# video driver. If it is closed from its menu, it opens again after 2 s.
+# To power off: the board's POWER button. systemd-logind shuts the system down, RetroArch gets
+# SIGTERM, closes the game normally and writes the progress (SRAM) before the board turns off.
+[Unit]
+Description=RetroArch on the HDMI screen (RetroBay Play)
+After=systemd-user-sessions.service bluetooth-ssp-off.service sound.target
+Wants=bluetooth.service
+Conflicts=retrobay-fusion.service
+
+[Service]
+User=beagle
+# Login session on screen 1: gives access to the display, controllers and sound like a normal login.
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+WorkingDirectory=~
+ExecStart=/usr/local/bin/retroarch
+Restart=always
+RestartSec=2
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

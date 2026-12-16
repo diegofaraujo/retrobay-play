@@ -1,0 +1,1465 @@
+diff --git a/Makefile.common b/Makefile.common
+index 01bae78..503bca6 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -1488,6 +1488,12 @@ ifeq ($(HAVE_NETWORK_VIDEO), 1)
+    OBJ += gfx/drivers/network_gfx.o
+ endif
+ 
++ifeq ($(HAVE_KMSFB), 1)
++   OBJ += gfx/drivers/kmsfb_gfx.o
++   INCLUDE_DIRS += -I/usr/include/libdrm
++   LIBS += -ldrm
++endif
++
+ ifeq ($(HAVE_PLAIN_DRM), 1)
+    OBJ += gfx/drivers/drm_gfx.o
+    ifneq ($(HAVE_LAKKA), 1)
+diff --git a/gfx/drivers/kmsfb_gfx.c b/gfx/drivers/kmsfb_gfx.c
+new file mode 100644
+index 0000000..2944026
+--- /dev/null
++++ b/gfx/drivers/kmsfb_gfx.c
+@@ -0,0 +1,1404 @@
++/*  RetroArch - A frontend for libretro.
++ *
++ *  kmsfb: video driver that draws on the CPU straight into KMS "dumb"
++ *  buffers and shows them with page flips. Made for boards whose GPU has no
++ *  usable driver (BeagleBone Black: tilcdc + TDA19988 HDMI), where the GL
++ *  path would go through Mesa's llvmpipe.
++ *
++ *  - Two dumb buffers, page flip on vblank (one frame in flight at most).
++ *  - Scanout format picked from the primary plane: 16 bpp when available
++ *    (half the memory traffic), otherwise 32 bpp.
++ *  - Nearest-neighbour scaling: integer vertical factor, horizontal width from
++ *    the aspect ratio (or integer on both axes with video_scale_integer).
++ *  - Rotation (90/180/270) for vertical arcade games.
++ *  - RGUI menu through set_texture_frame.
++ *
++ *  Environment (optional):
++ *    KMSFB_DEVICE=/dev/dri/cardN   DRM device
++ *    KMSFB_MODE=WxH                display mode to use
++ *    KMSFB_BPP=32                  prefer a 32 bpp scanout format
++ *
++ *  RetroArch is free software: you can redistribute it and/or modify it under the terms
++ *  of the GNU General Public License as published by the Free Software Found-
++ *  ation, either version 3 of the License, or (at your option) any later version.
++ *
++ *  RetroArch is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
++ *  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
++ *  PURPOSE.  See the GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License along with RetroArch.
++ *  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <stdint.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <string.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <poll.h>
++#include <sys/mman.h>
++#include <sys/ioctl.h>
++#include <time.h>
++#include <linux/kd.h>
++
++#include <xf86drm.h>
++#include <xf86drmMode.h>
++#include <drm_fourcc.h>
++
++#include <retro_inline.h>
++
++#if defined(__ARM_NEON__) || defined(__ARM_NEON)
++#include <arm_neon.h>
++#define KMSFB_NEON 1
++#endif
++
++#ifdef HAVE_CONFIG_H
++#include "../../config.h"
++#endif
++
++#ifdef HAVE_MENU
++#include "../../menu/menu_driver.h"
++#endif
++
++#include "../../driver.h"
++#include "../../configuration.h"
++#include "../../verbosity.h"
++#include "../video_driver.h"
++
++/* Source pixel formats */
++enum kmsfb_src_fmt
++{
++   KMSFB_SRC_RGB565 = 0,
++   KMSFB_SRC_XRGB8888,
++   KMSFB_SRC_RGBA4444, /* RGUI */
++   KMSFB_SRC_ARGB8888_MENU
++};
++
++struct kmsfb_buf
++{
++   uint8_t *map;
++   size_t size;
++   uint32_t handle;
++   uint32_t fb_id;
++   uint32_t pitch;
++   /* Area drawn last time into this buffer (the rest is black). */
++   unsigned rx, ry, rw, rh;
++};
++
++typedef struct kmsfb
++{
++   struct kmsfb_buf buf[2];
++   drmModeModeInfo mode;
++   drmModeCrtc *orig_crtc;
++   video_viewport_t vp;
++
++   /* Scratch memory (normal cached RAM) */
++   uint8_t *conv;   /* source row converted to the scanout format */
++   size_t conv_cap;
++   uint8_t *row;    /* scaled row, copied to each output line */
++   size_t row_cap;
++   uint8_t *rot;    /* one row of the rotated picture */
++   size_t rot_cap;
++   int rot_group;   /* block of turned rows held in rot, -1 = none */
++   uint8_t *run;    /* output pixels covered by each source pixel */
++   unsigned run_cap;
++   uint16_t *xlut;
++   uint16_t *ylut;
++   unsigned lut_cap_x, lut_cap_y;
++   /* Geometry the LUTs were computed for */
++   unsigned lut_sw, lut_sh, lut_ow, lut_oh;
++
++   /* Menu texture */
++   uint8_t *menu;
++   size_t menu_cap;
++   unsigned menu_w, menu_h;
++   enum kmsfb_src_fmt menu_fmt;
++
++   int fd;
++   int vt_fd;             /* text console put in graphics mode, or -1 */
++   uint32_t conn_id;
++   uint32_t crtc_id;
++   uint32_t fourcc;
++   unsigned scr_w, scr_h;
++   unsigned bytes_pp;     /* scanout bytes per pixel */
++   unsigned rotation;
++   int front;             /* buffer on screen (or about to be) */
++
++   bool rgb32;
++   bool flip_pending;
++   bool nonblock;
++   bool menu_enabled;
++   bool use_vblank;
++   bool splat;            /* every run is <= 8: NEON row stretch */
++
++   /* KMSFB_STATS=1: time spent per drawn frame, logged every 300 frames */
++   bool stats;
++   unsigned st_n;
++   double st_flip, st_total;
++   /* per-second counters */
++   double sec_start, sec_in;
++   unsigned sec_frames, sec_draws, sec_drops, sec_idle, sec_waits;
++} kmsfb_t;
++
++static double kmsfb_now(void)
++{
++   struct timespec t;
++   clock_gettime(CLOCK_MONOTONIC, &t);
++   return t.tv_sec + t.tv_nsec * 1e-9;
++}
++
++/* ------------------------------------------------------------------ */
++/* DRM setup                                                           */
++/* ------------------------------------------------------------------ */
++
++static void kmsfb_flip_handler(int fd, unsigned frame,
++      unsigned sec, unsigned usec, void *data)
++{
++   kmsfb_t *k = (kmsfb_t*)data;
++   (void)fd; (void)frame; (void)sec; (void)usec;
++   k->flip_pending = false;
++}
++
++/* Waits for the pending flip. timeout_ms < 0 waits (up to 200 ms, so a lost
++ * event can never hang the emulator). Returns true when no flip is pending. */
++static bool kmsfb_wait_flip(kmsfb_t *k, int timeout_ms)
++{
++   drmEventContext ev;
++   int waited = 0;
++   int limit  = timeout_ms < 0 ? 200 : timeout_ms;
++
++   memset(&ev, 0, sizeof(ev));
++   ev.version           = 2;
++   ev.page_flip_handler = kmsfb_flip_handler;
++
++   while (k->flip_pending)
++   {
++      struct pollfd pfd;
++      int ret;
++      int slice = limit - waited;
++
++      if (slice < 0)
++         slice = 0;
++      if (slice > 20)
++         slice = 20;
++
++      pfd.fd      = k->fd;
++      pfd.events  = POLLIN;
++      pfd.revents = 0;
++
++      ret = poll(&pfd, 1, slice);
++      if (ret < 0 && errno != EINTR)
++         break;
++      if (ret > 0 && (pfd.revents & POLLIN))
++         drmHandleEvent(k->fd, &ev);
++      else
++         waited += slice;
++
++      if (k->flip_pending && waited >= limit)
++      {
++         if (timeout_ms < 0)
++         {
++            RARCH_WARN("[KMSFB]: Page flip event did not arrive, carrying on.\n");
++            k->flip_pending = false;
++         }
++         break;
++      }
++   }
++   return !k->flip_pending;
++}
++
++static bool kmsfb_create_buf(kmsfb_t *k, struct kmsfb_buf *b)
++{
++   struct drm_mode_create_dumb creq;
++   struct drm_mode_map_dumb mreq;
++   uint32_t handles[4] = {0}, pitches[4] = {0}, offsets[4] = {0};
++
++   memset(&creq, 0, sizeof(creq));
++   creq.width  = k->scr_w;
++   creq.height = k->scr_h;
++   creq.bpp    = k->bytes_pp * 8;
++   if (drmIoctl(k->fd, DRM_IOCTL_MODE_CREATE_DUMB, &creq) < 0)
++   {
++      RARCH_ERR("[KMSFB]: Could not create dumb buffer: %s\n", strerror(errno));
++      return false;
++   }
++   b->handle = creq.handle;
++   b->pitch  = creq.pitch;
++   b->size   = creq.size;
++
++   handles[0] = b->handle;
++   pitches[0] = b->pitch;
++   if (drmModeAddFB2(k->fd, k->scr_w, k->scr_h, k->fourcc,
++            handles, pitches, offsets, &b->fb_id, 0))
++   {
++      RARCH_ERR("[KMSFB]: drmModeAddFB2 failed: %s\n", strerror(errno));
++      return false;
++   }
++
++   memset(&mreq, 0, sizeof(mreq));
++   mreq.handle = b->handle;
++   if (drmIoctl(k->fd, DRM_IOCTL_MODE_MAP_DUMB, &mreq) < 0)
++   {
++      RARCH_ERR("[KMSFB]: Could not map dumb buffer: %s\n", strerror(errno));
++      return false;
++   }
++   b->map = (uint8_t*)mmap(NULL, b->size, PROT_READ | PROT_WRITE,
++         MAP_SHARED, k->fd, mreq.offset);
++   if (b->map == MAP_FAILED)
++   {
++      b->map = NULL;
++      RARCH_ERR("[KMSFB]: mmap failed: %s\n", strerror(errno));
++      return false;
++   }
++   memset(b->map, 0, b->size);
++   b->rx = b->ry = b->rw = b->rh = 0;
++   return true;
++}
++
++static void kmsfb_destroy_buf(kmsfb_t *k, struct kmsfb_buf *b)
++{
++   struct drm_mode_destroy_dumb dreq;
++
++   if (b->map)
++      munmap(b->map, b->size);
++   if (b->fb_id)
++      drmModeRmFB(k->fd, b->fb_id);
++   if (b->handle)
++   {
++      memset(&dreq, 0, sizeof(dreq));
++      dreq.handle = b->handle;
++      drmIoctl(k->fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dreq);
++   }
++   memset(b, 0, sizeof(*b));
++}
++
++static bool kmsfb_plane_has(drmModePlane *p, uint32_t fmt)
++{
++   unsigned i;
++   for (i = 0; i < p->count_formats; i++)
++      if (p->formats[i] == fmt)
++         return true;
++   return false;
++}
++
++/* Picks the scanout format from the primary plane of our CRTC. */
++static void kmsfb_pick_format(kmsfb_t *k, int crtc_index)
++{
++   static const uint32_t pref16[] = { DRM_FORMAT_RGB565, DRM_FORMAT_BGR565,
++      DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888 };
++   static const uint32_t pref32[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888,
++      DRM_FORMAT_RGB565, DRM_FORMAT_BGR565 };
++   const uint32_t *pref = pref16;
++   const char *env      = getenv("KMSFB_BPP");
++   drmModePlaneRes *pres;
++   drmModePlane *chosen = NULL;
++   unsigned i, j;
++
++   if (env && atoi(env) == 32)
++      pref = pref32;
++
++   k->fourcc = DRM_FORMAT_XRGB8888;
++
++   drmSetClientCap(k->fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1);
++   pres = drmModeGetPlaneResources(k->fd);
++   if (pres)
++   {
++      for (i = 0; i < pres->count_planes && !chosen; i++)
++      {
++         drmModePlane *p = drmModeGetPlane(k->fd, pres->planes[i]);
++         if (!p)
++            continue;
++         if (crtc_index >= 0 && (p->possible_crtcs & (1u << crtc_index)))
++            chosen = p;
++         else
++            drmModeFreePlane(p);
++      }
++      drmModeFreePlaneResources(pres);
++   }
++
++   if (chosen)
++   {
++      for (j = 0; j < 4; j++)
++      {
++         if (kmsfb_plane_has(chosen, pref[j]))
++         {
++            k->fourcc = pref[j];
++            break;
++         }
++      }
++      drmModeFreePlane(chosen);
++   }
++
++   k->bytes_pp = (k->fourcc == DRM_FORMAT_RGB565
++         || k->fourcc == DRM_FORMAT_BGR565) ? 2 : 4;
++}
++
++static bool kmsfb_open(kmsfb_t *k, const video_info_t *video)
++{
++   const char *dev_env  = getenv("KMSFB_DEVICE");
++   const char *mode_env = getenv("KMSFB_MODE");
++   drmModeRes *res      = NULL;
++   drmModeConnector *conn = NULL;
++   unsigned want_w = 0, want_h = 0;
++   int crtc_index = -1;
++   int i, n;
++   bool have_mode = false;
++
++   for (n = 0; n < 4; n++)
++   {
++      char path[32];
++      if (dev_env)
++         snprintf(path, sizeof(path), "%s", dev_env);
++      else
++         snprintf(path, sizeof(path), "/dev/dri/card%d", n);
++
++      k->fd = open(path, O_RDWR | O_CLOEXEC);
++      if (k->fd >= 0)
++      {
++         res = drmModeGetResources(k->fd);
++         if (res)
++         {
++            for (i = 0; i < res->count_connectors && !conn; i++)
++            {
++               drmModeConnector *c = drmModeGetConnector(k->fd, res->connectors[i]);
++               if (c && c->connection == DRM_MODE_CONNECTED && c->count_modes > 0)
++                  conn = c;
++               else if (c)
++                  drmModeFreeConnector(c);
++            }
++            if (conn)
++            {
++               RARCH_LOG("[KMSFB]: Using %s.\n", path);
++               break;
++            }
++            drmModeFreeResources(res);
++            res = NULL;
++         }
++         close(k->fd);
++         k->fd = -1;
++      }
++      if (dev_env)
++         break;
++   }
++
++   if (!conn)
++   {
++      RARCH_ERR("[KMSFB]: No connected display found.\n");
++      return false;
++   }
++   k->conn_id = conn->connector_id;
++
++   /* CRTC: the one already driving this connector, if any. */
++   if (conn->encoder_id)
++   {
++      drmModeEncoder *enc = drmModeGetEncoder(k->fd, conn->encoder_id);
++      if (enc)
++      {
++         k->crtc_id = enc->crtc_id;
++         drmModeFreeEncoder(enc);
++      }
++   }
++   if (!k->crtc_id)
++   {
++      for (i = 0; i < conn->count_encoders && !k->crtc_id; i++)
++      {
++         drmModeEncoder *enc = drmModeGetEncoder(k->fd, conn->encoders[i]);
++         int c;
++         if (!enc)
++            continue;
++         for (c = 0; c < res->count_crtcs; c++)
++         {
++            if (enc->possible_crtcs & (1u << c))
++            {
++               k->crtc_id = res->crtcs[c];
++               break;
++            }
++         }
++         drmModeFreeEncoder(enc);
++      }
++   }
++   for (i = 0; i < res->count_crtcs; i++)
++      if (res->crtcs[i] == k->crtc_id)
++         crtc_index = i;
++
++   if (!k->crtc_id)
++   {
++      RARCH_ERR("[KMSFB]: No CRTC for the connector.\n");
++      goto error;
++   }
++
++   k->orig_crtc = drmModeGetCrtc(k->fd, k->crtc_id);
++
++   /* Mode: KMSFB_MODE, then the configured fullscreen size, then the mode
++    * already on screen, then the connector's preferred one. */
++   if (mode_env)
++      sscanf(mode_env, "%ux%u", &want_w, &want_h);
++   else if (video->fullscreen && video->width && video->height)
++   {
++      want_w = video->width;
++      want_h = video->height;
++   }
++
++   if (want_w && want_h)
++   {
++      int best = -1;
++      for (i = 0; i < conn->count_modes; i++)
++      {
++         drmModeModeInfo *m = &conn->modes[i];
++         if (m->hdisplay != want_w || m->vdisplay != want_h
++               || (m->flags & DRM_MODE_FLAG_INTERLACE))
++            continue;
++         /* Prefer the refresh closest to 60 Hz. */
++         if (best < 0 || abs((int)m->vrefresh - 60)
++               < abs((int)conn->modes[best].vrefresh - 60))
++            best = i;
++      }
++      if (best >= 0)
++      {
++         k->mode   = conn->modes[best];
++         have_mode = true;
++      }
++      else
++         RARCH_WARN("[KMSFB]: Mode %ux%u not offered by the display.\n",
++               want_w, want_h);
++   }
++
++   if (!have_mode && k->orig_crtc && k->orig_crtc->mode_valid)
++   {
++      k->mode   = k->orig_crtc->mode;
++      have_mode = true;
++   }
++   if (!have_mode)
++   {
++      k->mode = conn->modes[0];
++      for (i = 0; i < conn->count_modes; i++)
++      {
++         if (conn->modes[i].type & DRM_MODE_TYPE_PREFERRED)
++         {
++            k->mode = conn->modes[i];
++            break;
++         }
++      }
++   }
++
++   k->scr_w = k->mode.hdisplay;
++   k->scr_h = k->mode.vdisplay;
++
++   kmsfb_pick_format(k, crtc_index);
++
++   drmModeFreeConnector(conn);
++   drmModeFreeResources(res);
++   return true;
++
++error:
++   if (conn)
++      drmModeFreeConnector(conn);
++   if (res)
++      drmModeFreeResources(res);
++   return false;
++}
++
++/* ------------------------------------------------------------------ */
++/* Pixel conversion                                                    */
++/* ------------------------------------------------------------------ */
++
++static INLINE uint32_t kmsfb_565_to_8888(uint16_t v)
++{
++   uint32_t r = (v >> 11) & 0x1f;
++   uint32_t g = (v >> 5)  & 0x3f;
++   uint32_t b =  v        & 0x1f;
++   r = (r << 3) | (r >> 2);
++   g = (g << 2) | (g >> 4);
++   b = (b << 3) | (b >> 2);
++   return (r << 16) | (g << 8) | b;
++}
++
++/* Generic (scalar) conversion of n source pixels into the scanout format.
++ * Used for the menu and for 32 bpp scanouts; the common game cases on a
++ * 16 bpp scanout go through the NEON paths below. */
++static void kmsfb_convert_row(kmsfb_t *k, const void *src, unsigned n,
++      enum kmsfb_src_fmt fmt, void *dst)
++{
++   unsigned i;
++   const uint32_t fourcc = k->fourcc;
++
++   if (fmt == KMSFB_SRC_RGB565 && (fourcc == DRM_FORMAT_XRGB8888
++            || fourcc == DRM_FORMAT_XBGR8888))
++   {
++      const uint16_t *s = (const uint16_t*)src;
++      uint32_t *d       = (uint32_t*)dst;
++      bool swap         = fourcc == DRM_FORMAT_XBGR8888;
++      for (i = 0; i < n; i++)
++      {
++         uint32_t c = kmsfb_565_to_8888(s[i]);
++         if (swap)
++            c = ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
++         d[i] = c;
++      }
++      return;
++   }
++
++   for (i = 0; i < n; i++)
++   {
++      uint32_t r, g, b;
++      if (fmt == KMSFB_SRC_RGB565)
++      {
++         uint32_t c = kmsfb_565_to_8888(((const uint16_t*)src)[i]);
++         r = (c >> 16) & 0xff;
++         g = (c >> 8)  & 0xff;
++         b =  c        & 0xff;
++      }
++      else if (fmt == KMSFB_SRC_RGBA4444)
++      {
++         /* RGUI pixels carry alpha; blend over black. */
++         uint16_t v = ((const uint16_t*)src)[i];
++         uint32_t a = v & 0xf;
++         r = ((v >> 12) & 0xf) * 17 * a / 15;
++         g = ((v >> 8)  & 0xf) * 17 * a / 15;
++         b = ((v >> 4)  & 0xf) * 17 * a / 15;
++      }
++      else
++      {
++         uint32_t v = ((const uint32_t*)src)[i];
++         r = (v >> 16) & 0xff;
++         g = (v >> 8)  & 0xff;
++         b =  v        & 0xff;
++         if (fmt == KMSFB_SRC_ARGB8888_MENU)
++         {
++            uint32_t a = v >> 24;
++            r = r * a / 255;
++            g = g * a / 255;
++            b = b * a / 255;
++         }
++      }
++
++      switch (fourcc)
++      {
++         case DRM_FORMAT_RGB565:
++            ((uint16_t*)dst)[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
++            break;
++         case DRM_FORMAT_BGR565:
++            ((uint16_t*)dst)[i] = (uint16_t)(((b >> 3) << 11) | ((g >> 2) << 5) | (r >> 3));
++            break;
++         case DRM_FORMAT_XBGR8888:
++            ((uint32_t*)dst)[i] = (b << 16) | (g << 8) | r;
++            break;
++         default:
++            ((uint32_t*)dst)[i] = (r << 16) | (g << 8) | b;
++            break;
++      }
++   }
++}
++
++/* RGB565 <-> BGR565 */
++static void kmsfb_swap565(const uint16_t *s, uint16_t *d, unsigned n)
++{
++   unsigned i = 0;
++#ifdef KMSFB_NEON
++   const uint16x8_t gmask = vdupq_n_u16(0x07e0);
++   for (; i + 8 <= n; i += 8)
++   {
++      uint16x8_t v = vld1q_u16(s + i);
++      vst1q_u16(d + i, vorrq_u16(vorrq_u16(vshrq_n_u16(v, 11),
++                  vshlq_n_u16(v, 11)), vandq_u16(v, gmask)));
++   }
++#endif
++   for (; i < n; i++)
++   {
++      uint16_t v = s[i];
++      d[i] = (uint16_t)((v >> 11) | (v & 0x07e0) | (v << 11));
++   }
++}
++
++/* XRGB8888 -> RGB565 (bgr false) or BGR565 (bgr true) */
++static void kmsfb_8888_to_565(const uint32_t *s, uint16_t *d, unsigned n,
++      bool bgr)
++{
++   unsigned i = 0;
++#ifdef KMSFB_NEON
++   for (; i + 8 <= n; i += 8)
++   {
++      /* In memory an XRGB8888 pixel is B, G, R, X. */
++      uint8x8x4_t p = vld4_u8((const uint8_t*)(s + i));
++      uint8x8_t hi  = bgr ? p.val[0] : p.val[2];
++      uint8x8_t lo  = bgr ? p.val[2] : p.val[0];
++      uint16x8_t o  = vshll_n_u8(hi, 8);
++      o = vsriq_n_u16(o, vshll_n_u8(p.val[1], 8), 5);
++      o = vsriq_n_u16(o, vshll_n_u8(lo, 8), 11);
++      vst1q_u16(d + i, o);
++   }
++#endif
++   for (; i < n; i++)
++   {
++      uint32_t v = s[i];
++      uint32_t r = (v >> 19) & 0x1f;
++      uint32_t g = (v >> 10) & 0x3f;
++      uint32_t b = (v >> 3)  & 0x1f;
++      d[i] = (uint16_t)(bgr ? ((b << 11) | (g << 5) | r)
++                            : ((r << 11) | (g << 5) | b));
++   }
++}
++
++/* Converts n source pixels to the scanout format. Returns the converted
++ * pixels (src itself when nothing needs changing). */
++static const void *kmsfb_convert(kmsfb_t *k, const void *src, unsigned n,
++      enum kmsfb_src_fmt fmt)
++{
++   if (k->bytes_pp == 2)
++   {
++      if (fmt == KMSFB_SRC_RGB565)
++      {
++         if (k->fourcc == DRM_FORMAT_RGB565)
++            return src;
++         kmsfb_swap565((const uint16_t*)src, (uint16_t*)k->conv, n);
++         return k->conv;
++      }
++      if (fmt == KMSFB_SRC_XRGB8888)
++      {
++         kmsfb_8888_to_565((const uint32_t*)src, (uint16_t*)k->conv, n,
++               k->fourcc == DRM_FORMAT_BGR565);
++         return k->conv;
++      }
++   }
++   kmsfb_convert_row(k, src, n, fmt, k->conv);
++   return k->conv;
++}
++
++/* ------------------------------------------------------------------ */
++/* Drawing                                                             */
++/* ------------------------------------------------------------------ */
++
++static bool kmsfb_reserve(uint8_t **p, size_t *cap, size_t need)
++{
++   if (*cap >= need)
++      return true;
++   free(*p);
++   *p = (uint8_t*)malloc(need);
++   *cap = *p ? need : 0;
++   return *p != NULL;
++}
++
++/* Row ey of the picture turned counter-clockwise by 90 * rot degrees, in
++ * the source pixel format. For 90/270 degrees a row of the turned picture is
++ * a column of the source; reading columns one by one misses the cache on
++ * every pixel, so 16 neighbouring columns are gathered together (each
++ * source cache line is then read once) and kept until the next block. */
++#define KMSFB_ROT_BLOCK 16
++
++static const void *kmsfb_src_row(kmsfb_t *k, const uint8_t *src,
++      unsigned w, unsigned h, unsigned pitch, unsigned bpp, unsigned rot,
++      unsigned ey)
++{
++   unsigned i, j;
++
++   if (rot == 0)
++      return src + (size_t)ey * pitch;
++
++   if (rot == 2) /* row h-1-ey, right to left */
++   {
++      const uint8_t *p = src + (size_t)(h - 1 - ey) * pitch;
++      if (bpp == 2)
++      {
++         const uint16_t *s = (const uint16_t*)p;
++         uint16_t *d       = (uint16_t*)k->rot;
++         for (i = 0; i < w; i++)
++            d[i] = s[w - 1 - i];
++      }
++      else
++      {
++         const uint32_t *s = (const uint32_t*)p;
++         uint32_t *d       = (uint32_t*)k->rot;
++         for (i = 0; i < w; i++)
++            d[i] = s[w - 1 - i];
++      }
++      return k->rot;
++   }
++
++   {
++      int group      = (int)(ey / KMSFB_ROT_BLOCK);
++      unsigned first = group * KMSFB_ROT_BLOCK;
++
++      if (group != k->rot_group)
++      {
++         unsigned count = w - first < KMSFB_ROT_BLOCK ? w - first : KMSFB_ROT_BLOCK;
++         for (i = 0; i < h; i++)
++         {
++            /* rot 1: column w-1-ey top to bottom; rot 3: column ey bottom to top */
++            const uint8_t *row = src + (size_t)(rot == 1 ? i : h - 1 - i) * pitch;
++            if (bpp == 2)
++            {
++               const uint16_t *s = (const uint16_t*)row;
++               uint16_t *d       = (uint16_t*)k->rot + i;
++               if (rot == 1)
++                  for (j = 0; j < count; j++)
++                     d[j * h] = s[w - 1 - first - j];
++               else
++                  for (j = 0; j < count; j++)
++                     d[j * h] = s[first + j];
++            }
++            else
++            {
++               const uint32_t *s = (const uint32_t*)row;
++               uint32_t *d       = (uint32_t*)k->rot + i;
++               if (rot == 1)
++                  for (j = 0; j < count; j++)
++                     d[j * h] = s[w - 1 - first - j];
++               else
++                  for (j = 0; j < count; j++)
++                     d[j * h] = s[first + j];
++            }
++         }
++         k->rot_group = group;
++      }
++      return k->rot + (size_t)(ey - first) * h * bpp;
++   }
++}
++
++/* Output size for a picture of sw x sh. */
++static void kmsfb_fit(kmsfb_t *k, unsigned sw, unsigned sh, bool is_menu,
++      unsigned *ow, unsigned *oh)
++{
++   settings_t *settings = config_get_ptr();
++   bool integer         = is_menu || (settings && settings->bools.video_scale_integer);
++   unsigned W = k->scr_w, H = k->scr_h;
++   unsigned s;
++
++   if (integer)
++   {
++      unsigned sx = W / sw, sy = H / sh;
++      s = sx < sy ? sx : sy;
++      if (s >= 1)
++      {
++         *ow = sw * s;
++         *oh = sh * s;
++         return;
++      }
++   }
++
++   {
++      float aspect = video_driver_get_aspect_ratio();
++      if (aspect <= 0.0f)
++         aspect = (float)sw / (float)sh;
++      /* Keep the aspect in the same orientation as the (rotated) picture. */
++      if ((sw < sh) != (aspect < 1.0f))
++         aspect = 1.0f / aspect;
++
++      /* Whole multiples of the line count keep every line the same
++       * height; when that leaves too much of the screen empty (tall
++       * arcade pictures, 192-line consoles) fill the height instead. */
++      s   = H / sh;
++      *oh = (s >= 1 && sh * s * 100 >= H * 85) ? sh * s : H;
++      *ow = (unsigned)((float)*oh * aspect + 0.5f);
++      if (*ow > W)
++      {
++         *ow = W;
++         *oh = (unsigned)((float)W / aspect + 0.5f);
++         if (*oh > H)
++            *oh = H;
++      }
++      *ow &= ~1u;
++      if (*ow == 0)
++         *ow = 2;
++      if (*oh == 0)
++         *oh = 1;
++   }
++}
++
++static bool kmsfb_luts(kmsfb_t *k, unsigned sw, unsigned sh,
++      unsigned ow, unsigned oh)
++{
++   unsigned i;
++
++   if (k->lut_sw == sw && k->lut_sh == sh && k->lut_ow == ow && k->lut_oh == oh)
++      return true;
++
++   if (ow > k->lut_cap_x)
++   {
++      free(k->xlut);
++      k->xlut      = (uint16_t*)malloc(ow * sizeof(uint16_t));
++      k->lut_cap_x = k->xlut ? ow : 0;
++   }
++   if (oh > k->lut_cap_y)
++   {
++      free(k->ylut);
++      k->ylut      = (uint16_t*)malloc(oh * sizeof(uint16_t));
++      k->lut_cap_y = k->ylut ? oh : 0;
++   }
++   if (sw > k->run_cap)
++   {
++      free(k->run);
++      k->run     = (uint8_t*)malloc(sw);
++      k->run_cap = k->run ? sw : 0;
++   }
++   if (!k->xlut || !k->ylut || !k->run)
++      return false;
++
++   /* Sample the source at the centre of each output pixel. */
++   for (i = 0; i < ow; i++)
++      k->xlut[i] = (uint16_t)(((2 * i + 1) * sw) / (2 * ow));
++   for (i = 0; i < oh; i++)
++      k->ylut[i] = (uint16_t)(((2 * i + 1) * sh) / (2 * oh));
++
++   /* How many output pixels each source pixel covers. With at most 8 the
++    * row can be built by storing 8 copies of each pixel and moving on by
++    * its count (the extra copies get overwritten by the next pixel). */
++   memset(k->run, 0, sw);
++   k->splat = true;
++   for (i = 0; i < ow; i++)
++   {
++      if (k->run[k->xlut[i]] == 8)
++      {
++         k->splat = false;
++         break;
++      }
++      k->run[k->xlut[i]]++;
++   }
++
++   k->lut_sw = sw;
++   k->lut_sh = sh;
++   k->lut_ow = ow;
++   k->lut_oh = oh;
++   return true;
++}
++
++/* Stretches sw converted pixels into the ow-pixel output row k->row. */
++static void kmsfb_expand(kmsfb_t *k, const void *c, unsigned sw, unsigned ow)
++{
++   unsigned i;
++
++   if (k->bytes_pp == 2)
++   {
++      const uint16_t *s = (const uint16_t*)c;
++      uint16_t *d       = (uint16_t*)k->row;
++#ifdef KMSFB_NEON
++      if (k->splat)
++      {
++         const uint8_t *run = k->run;
++         for (i = 0; i < sw; i++)
++         {
++            vst1q_u16(d, vdupq_n_u16(s[i]));
++            d += run[i];
++         }
++         return;
++      }
++#endif
++      for (i = 0; i < ow; i++)
++         d[i] = s[k->xlut[i]];
++   }
++   else
++   {
++      const uint32_t *s = (const uint32_t*)c;
++      uint32_t *d       = (uint32_t*)k->row;
++#ifdef KMSFB_NEON
++      if (k->splat)
++      {
++         const uint8_t *run = k->run;
++         for (i = 0; i < sw; i++)
++         {
++            uint32x4_t v = vdupq_n_u32(s[i]);
++            vst1q_u32(d, v);
++            vst1q_u32(d + 4, v);
++            d += run[i];
++         }
++         return;
++      }
++#endif
++      for (i = 0; i < ow; i++)
++         d[i] = s[k->xlut[i]];
++   }
++}
++
++/* Copy into the scanout buffer, 64 bytes per step. */
++static INLINE void kmsfb_copy(uint8_t *d, const uint8_t *s, size_t n)
++{
++#ifdef KMSFB_NEON
++   for (; n >= 64; n -= 64, s += 64, d += 64)
++   {
++      uint8x16_t a = vld1q_u8(s);
++      uint8x16_t b = vld1q_u8(s + 16);
++      uint8x16_t c = vld1q_u8(s + 32);
++      uint8x16_t e = vld1q_u8(s + 48);
++      vst1q_u8(d,      a);
++      vst1q_u8(d + 16, b);
++      vst1q_u8(d + 32, c);
++      vst1q_u8(d + 48, e);
++   }
++#endif
++   if (n)
++      memcpy(d, s, n);
++}
++
++static void kmsfb_clear_rect(kmsfb_t *k, struct kmsfb_buf *b)
++{
++   unsigned y;
++   for (y = 0; y < b->rh; y++)
++      memset(b->map + (size_t)(b->ry + y) * b->pitch + b->rx * k->bytes_pp,
++            0, b->rw * k->bytes_pp);
++   b->rw = b->rh = 0;
++}
++
++/* Draws a w x h source (turned by rot) centred in buffer b. */
++static void kmsfb_draw(kmsfb_t *k, struct kmsfb_buf *b, const void *src,
++      unsigned w, unsigned h, unsigned pitch, enum kmsfb_src_fmt fmt,
++      unsigned rot, bool is_menu)
++{
++   unsigned ow, oh, x0, y0, y;
++   unsigned sw   = (rot & 1) ? h : w;
++   unsigned sh   = (rot & 1) ? w : h;
++   unsigned sbpp = (fmt == KMSFB_SRC_RGB565 || fmt == KMSFB_SRC_RGBA4444) ? 2 : 4;
++   unsigned bpp  = k->bytes_pp;
++   int last_sy   = -1;
++   uint8_t *dst;
++
++   kmsfb_fit(k, sw, sh, is_menu, &ow, &oh);
++   if (!kmsfb_luts(k, sw, sh, ow, oh)
++         || !kmsfb_reserve(&k->conv, &k->conv_cap, (size_t)sw * 4 + 64)
++         || !kmsfb_reserve(&k->row, &k->row_cap, ((size_t)ow + 16) * 4)
++         || (rot && !kmsfb_reserve(&k->rot, &k->rot_cap,
++               (size_t)KMSFB_ROT_BLOCK * (w > h ? w : h) * 4 + 64)))
++      return;
++   k->rot_group = -1;
++
++   x0 = (k->scr_w - ow) / 2;
++   y0 = (k->scr_h - oh) / 2;
++
++   if (b->rx != x0 || b->ry != y0 || b->rw != ow || b->rh != oh)
++      kmsfb_clear_rect(k, b);
++
++   dst = b->map + (size_t)y0 * b->pitch + (size_t)x0 * bpp;
++   for (y = 0; y < oh; y++, dst += b->pitch)
++   {
++      int sy = k->ylut[y];
++      if (sy != last_sy)
++      {
++         const void *line = kmsfb_src_row(k, (const uint8_t*)src, w, h,
++               pitch, sbpp, rot, sy);
++         kmsfb_expand(k, kmsfb_convert(k, line, sw, fmt), sw, ow);
++         last_sy = sy;
++      }
++      kmsfb_copy(dst, k->row, (size_t)ow * bpp);
++   }
++
++   b->rx = x0;
++   b->ry = y0;
++   b->rw = ow;
++   b->rh = oh;
++
++   k->vp.x           = x0;
++   k->vp.y           = y0;
++   k->vp.width       = ow;
++   k->vp.height      = oh;
++   k->vp.full_width  = k->scr_w;
++   k->vp.full_height = k->scr_h;
++}
++
++/* Keeps the pace on a frame with nothing new to show. */
++static void kmsfb_idle_vsync(kmsfb_t *k)
++{
++   if (k->nonblock)
++      return;
++
++   if (k->flip_pending)
++   {
++      kmsfb_wait_flip(k, -1);
++      return;
++   }
++
++   if (k->use_vblank)
++   {
++      drmVBlank vbl;
++      memset(&vbl, 0, sizeof(vbl));
++      vbl.request.type     = DRM_VBLANK_RELATIVE;
++      vbl.request.sequence = 1;
++      if (drmWaitVBlank(k->fd, &vbl) == 0)
++         return;
++      k->use_vblank = false;
++   }
++   /* No vblank counter: flip to the same buffer and wait for that. */
++   if (drmModePageFlip(k->fd, k->crtc_id, k->buf[k->front].fb_id,
++            DRM_MODE_PAGE_FLIP_EVENT, k) == 0)
++   {
++      k->flip_pending = true;
++      kmsfb_wait_flip(k, -1);
++   }
++}
++
++/* ------------------------------------------------------------------ */
++/* video_driver_t                                                      */
++/* ------------------------------------------------------------------ */
++
++static void kmsfb_gfx_free(void *data);
++
++static void *kmsfb_gfx_init(const video_info_t *video,
++      input_driver_t **input, void **input_data)
++{
++   kmsfb_t *k = (kmsfb_t*)calloc(1, sizeof(*k));
++
++   if (!k)
++      return NULL;
++
++   k->fd         = -1;
++   k->vt_fd      = -1;
++   k->rgb32      = video->rgb32;
++   k->nonblock   = !video->vsync;
++   k->use_vblank = true;
++   k->stats      = getenv("KMSFB_STATS") && atoi(getenv("KMSFB_STATS"));
++
++   if (input && input_data)
++   {
++      *input      = NULL;
++      *input_data = NULL;
++   }
++
++   if (!kmsfb_open(k, video))
++      goto error;
++
++   if (!kmsfb_create_buf(k, &k->buf[0]) || !kmsfb_create_buf(k, &k->buf[1]))
++      goto error;
++
++   if (drmModeSetCrtc(k->fd, k->crtc_id, k->buf[0].fb_id, 0, 0,
++            &k->conn_id, 1, &k->mode))
++   {
++      RARCH_ERR("[KMSFB]: drmModeSetCrtc failed: %s\n", strerror(errno));
++      goto error;
++   }
++   k->front = 0;
++
++   /* When started on a text console (autostart on tty1), switch it to
++    * graphics mode: the console then neither draws its cursor nor blanks
++    * the screen after its idle timeout while a game is on. */
++   {
++      int mode;
++      if (ioctl(STDIN_FILENO, KDGETMODE, &mode) == 0
++            && ioctl(STDIN_FILENO, KDSETMODE, KD_GRAPHICS) == 0)
++         k->vt_fd = STDIN_FILENO;
++   }
++
++   RARCH_LOG("[KMSFB]: %ux%u@%u, scanout %.4s (%u bpp), source %s.\n",
++         k->scr_w, k->scr_h, k->mode.vrefresh, (const char*)&k->fourcc,
++         k->bytes_pp * 8, k->rgb32 ? "XRGB8888" : "RGB565");
++
++   k->vp.full_width  = k->scr_w;
++   k->vp.full_height = k->scr_h;
++   k->vp.width       = k->scr_w;
++   k->vp.height      = k->scr_h;
++
++   return k;
++
++error:
++   kmsfb_gfx_free(k);
++   return NULL;
++}
++
++static bool kmsfb_gfx_frame_real(kmsfb_t *k, const void *frame,
++      unsigned width, unsigned height, unsigned pitch,
++      video_frame_info_t *video_info);
++
++static bool kmsfb_gfx_frame(void *data, const void *frame,
++      unsigned width, unsigned height, uint64_t frame_count,
++      unsigned pitch, const char *msg, video_frame_info_t *video_info)
++{
++   kmsfb_t *k = (kmsfb_t*)data;
++   bool ret;
++   double t0;
++
++   if (!k->stats)
++      return kmsfb_gfx_frame_real(k, frame, width, height, pitch, video_info);
++
++   t0  = kmsfb_now();
++   if (k->sec_start == 0)
++      k->sec_start = t0;
++   ret = kmsfb_gfx_frame_real(k, frame, width, height, pitch, video_info);
++   k->sec_in += kmsfb_now() - t0;
++   k->sec_frames++;
++   if (t0 - k->sec_start >= 2.0)
++   {
++      double dt = t0 - k->sec_start;
++      RARCH_LOG("[KMSFB]: per s: %.0f frames, %.0f drawn, %.0f dropped, "
++            "%.0f empty, %.0f waits; %.0f ms/s inside the driver\n",
++            k->sec_frames / dt, k->sec_draws / dt, k->sec_drops / dt,
++            k->sec_idle / dt, k->sec_waits / dt, k->sec_in * 1e3 / dt);
++      k->sec_start  = t0;
++      k->sec_in     = 0;
++      k->sec_frames = k->sec_draws = k->sec_drops = k->sec_idle = k->sec_waits = 0;
++   }
++   return ret;
++}
++
++static bool kmsfb_gfx_frame_real(kmsfb_t *k, const void *frame,
++      unsigned width, unsigned height, unsigned pitch,
++      video_frame_info_t *video_info)
++{
++   const void *src   = NULL;
++   unsigned sw = 0, sh = 0, spitch = 0;
++   enum kmsfb_src_fmt fmt = KMSFB_SRC_RGB565;
++   bool is_menu      = false;
++   unsigned rot      = 0;
++   int back;
++   double ts0 = 0, ts1 = 0;
++#ifdef HAVE_MENU
++   bool menu_is_alive = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
++
++   menu_driver_frame(menu_is_alive, video_info);
++
++   if (menu_is_alive && k->menu_enabled && k->menu)
++   {
++      src     = k->menu;
++      sw      = k->menu_w;
++      sh      = k->menu_h;
++      fmt     = k->menu_fmt;
++      spitch  = sw * (fmt == KMSFB_SRC_RGBA4444 ? 2 : 4);
++      is_menu = true;
++   }
++   else
++#endif
++   if (frame && frame != RETRO_HW_FRAME_BUFFER_VALID && width && height)
++   {
++      src    = frame;
++      sw     = width;
++      sh     = height;
++      spitch = pitch;
++      fmt    = k->rgb32 ? KMSFB_SRC_XRGB8888 : KMSFB_SRC_RGB565;
++      rot    = k->rotation;
++   }
++
++   if (!src)
++   {
++      k->sec_idle++;
++      kmsfb_idle_vsync(k);
++      return true;
++   }
++
++   if (k->flip_pending)
++   {
++      if (!k->nonblock)
++         k->sec_waits++;
++      if (!kmsfb_wait_flip(k, k->nonblock ? 0 : -1))
++      {
++         k->sec_drops++;
++         return true; /* fast-forward: the screen is still busy, drop the frame */
++      }
++   }
++   k->sec_draws++;
++
++   back = k->front ^ 1;
++   if (k->stats)
++      ts0 = kmsfb_now();
++   kmsfb_draw(k, &k->buf[back], src, sw, sh, spitch, fmt, rot, is_menu);
++   if (k->stats)
++      ts1 = kmsfb_now();
++
++   if (drmModePageFlip(k->fd, k->crtc_id, k->buf[back].fb_id,
++            DRM_MODE_PAGE_FLIP_EVENT, k) == 0)
++      k->flip_pending = true;
++   else if (drmModeSetCrtc(k->fd, k->crtc_id, k->buf[back].fb_id, 0, 0,
++            &k->conn_id, 1, &k->mode))
++      return true;
++
++   if (k->stats)
++   {
++      double ts2 = kmsfb_now();
++      k->st_total += ts1 - ts0;
++      k->st_flip  += ts2 - ts1;
++      if (++k->st_n == 300)
++      {
++         double n = k->st_n;
++         RARCH_LOG("[KMSFB]: %ux%u %s rot %u -> %ux%u%s: per frame %.2f ms "
++               "draw, %.2f ms flip\n",
++               sw, sh, fmt == KMSFB_SRC_RGB565 ? "RGB565" : "32-bit", rot,
++               k->lut_ow, k->lut_oh, k->splat ? "" : " (lut)",
++               k->st_total * 1e3 / n, k->st_flip * 1e3 / n);
++         k->st_n = 0;
++         k->st_flip = k->st_total = 0;
++      }
++   }
++
++   k->front = back;
++   return true;
++}
++
++static void kmsfb_gfx_set_nonblock_state(void *data, bool toggle,
++      bool adaptive_vsync_enabled, unsigned swap_interval)
++{
++   kmsfb_t *k = (kmsfb_t*)data;
++   if (k)
++      k->nonblock = toggle;
++}
++
++static bool kmsfb_gfx_alive(void *data) { return true; }
++static bool kmsfb_gfx_focus(void *data) { return true; }
++static bool kmsfb_gfx_suppress_screensaver(void *data, bool enable) { return false; }
++static bool kmsfb_gfx_has_windowed(void *data) { return false; }
++static bool kmsfb_gfx_set_shader(void *data,
++      enum rarch_shader_type type, const char *path) { return false; }
++
++static void kmsfb_gfx_free(void *data)
++{
++   kmsfb_t *k = (kmsfb_t*)data;
++
++   if (!k)
++      return;
++
++   if (k->fd >= 0)
++   {
++      if (k->flip_pending)
++         kmsfb_wait_flip(k, -1);
++
++      /* Give the screen back to the console. */
++      if (k->orig_crtc && k->orig_crtc->buffer_id)
++         drmModeSetCrtc(k->fd, k->orig_crtc->crtc_id,
++               k->orig_crtc->buffer_id, k->orig_crtc->x, k->orig_crtc->y,
++               &k->conn_id, 1, &k->orig_crtc->mode);
++
++      kmsfb_destroy_buf(k, &k->buf[0]);
++      kmsfb_destroy_buf(k, &k->buf[1]);
++      close(k->fd);
++   }
++   if (k->vt_fd >= 0)
++      ioctl(k->vt_fd, KDSETMODE, KD_TEXT);
++   if (k->orig_crtc)
++      drmModeFreeCrtc(k->orig_crtc);
++
++   free(k->conv);
++   free(k->row);
++   free(k->rot);
++   free(k->run);
++   free(k->xlut);
++   free(k->ylut);
++   free(k->menu);
++   free(k);
++}
++
++static void kmsfb_gfx_set_viewport(void *data, unsigned vp_width,
++      unsigned vp_height, bool force_full, bool allow_rotate) { }
++
++static void kmsfb_gfx_set_rotation(void *data, unsigned rotation)
++{
++   kmsfb_t *k = (kmsfb_t*)data;
++   if (k)
++      k->rotation = rotation & 3;
++}
++
++static void kmsfb_gfx_viewport_info(void *data, struct video_viewport *vp)
++{
++   kmsfb_t *k = (kmsfb_t*)data;
++   if (k && vp)
++      *vp = k->vp;
++}
++
++static float kmsfb_gfx_get_refresh_rate(void *data)
++{
++   kmsfb_t *k = (kmsfb_t*)data;
++   if (!k || !k->mode.htotal || !k->mode.vtotal)
++      return 0.0f;
++   return (float)((double)k->mode.clock * 1000.0
++         / ((double)k->mode.htotal * (double)k->mode.vtotal));
++}
++
++static void kmsfb_gfx_get_video_output_size(void *data,
++      unsigned *width, unsigned *height, char *desc, size_t desc_len)
++{
++   kmsfb_t *k = (kmsfb_t*)data;
++   if (!k)
++      return;
++   if (width)
++      *width = k->scr_w;
++   if (height)
++      *height = k->scr_h;
++   if (desc && desc_len)
++      snprintf(desc, desc_len, "%ux%u", k->scr_w, k->scr_h);
++}
++
++#ifdef HAVE_MENU
++static void kmsfb_gfx_set_texture_frame(void *data, const void *frame,
++      bool rgb32, unsigned width, unsigned height, float alpha)
++{
++   kmsfb_t *k   = (kmsfb_t*)data;
++   size_t bytes = (size_t)width * height * (rgb32 ? 4 : 2);
++
++   if (!k || !frame || !width || !height)
++      return;
++   if (!kmsfb_reserve(&k->menu, &k->menu_cap, bytes))
++      return;
++
++   memcpy(k->menu, frame, bytes);
++   k->menu_w   = width;
++   k->menu_h   = height;
++   k->menu_fmt = rgb32 ? KMSFB_SRC_ARGB8888_MENU : KMSFB_SRC_RGBA4444;
++}
++
++static void kmsfb_gfx_set_texture_enable(void *data, bool state,
++      bool full_screen)
++{
++   kmsfb_t *k = (kmsfb_t*)data;
++   if (k)
++      k->menu_enabled = state;
++}
++#endif
++
++static const video_poke_interface_t kmsfb_poke_interface = {
++   NULL, /* get_flags */
++   NULL, /* load_texture */
++   NULL, /* unload_texture */
++   NULL, /* set_video_mode */
++   kmsfb_gfx_get_refresh_rate,
++   NULL, /* set_filtering */
++   kmsfb_gfx_get_video_output_size,
++   NULL, /* get_video_output_prev */
++   NULL, /* get_video_output_next */
++   NULL, /* get_current_framebuffer */
++   NULL, /* get_proc_address */
++   NULL, /* set_aspect_ratio */
++   NULL, /* apply_state_changes */
++#ifdef HAVE_MENU
++   kmsfb_gfx_set_texture_frame,
++   kmsfb_gfx_set_texture_enable,
++#else
++   NULL, /* set_texture_frame */
++   NULL, /* set_texture_enable */
++#endif
++   NULL, /* set_osd_msg */
++   NULL, /* show_mouse */
++   NULL, /* grab_mouse_toggle */
++   NULL, /* get_current_shader */
++   NULL, /* get_current_software_framebuffer */
++   NULL, /* get_hw_render_interface */
++   NULL, /* set_hdr_max_nits */
++   NULL, /* set_hdr_paper_white_nits */
++   NULL, /* set_hdr_contrast */
++   NULL  /* set_hdr_expand_gamut */
++};
++
++static void kmsfb_gfx_get_poke_interface(void *data,
++      const video_poke_interface_t **iface)
++{
++   *iface = &kmsfb_poke_interface;
++}
++
++video_driver_t video_kmsfb = {
++   kmsfb_gfx_init,
++   kmsfb_gfx_frame,
++   kmsfb_gfx_set_nonblock_state,
++   kmsfb_gfx_alive,
++   kmsfb_gfx_focus,
++   kmsfb_gfx_suppress_screensaver,
++   kmsfb_gfx_has_windowed,
++   kmsfb_gfx_set_shader,
++   kmsfb_gfx_free,
++   "kmsfb",
++   kmsfb_gfx_set_viewport,
++   kmsfb_gfx_set_rotation,
++   kmsfb_gfx_viewport_info,
++   NULL, /* read_viewport */
++   NULL, /* read_frame_raw */
++#ifdef HAVE_OVERLAY
++   NULL, /* get_overlay_interface */
++#endif
++   kmsfb_gfx_get_poke_interface,
++   NULL, /* wrap_type_to_enum */
++#ifdef HAVE_GFX_WIDGETS
++   NULL  /* gfx_widgets_enabled */
++#endif
++};
+diff --git a/gfx/video_driver.c b/gfx/video_driver.c
+index 339341a..7b20f0e 100644
+--- a/gfx/video_driver.c
++++ b/gfx/video_driver.c
+@@ -342,6 +342,9 @@ video_driver_t video_null = {
+ };
+ 
+ const video_driver_t *video_drivers[] = {
++#ifdef HAVE_KMSFB
++   &video_kmsfb,
++#endif
+ #ifdef HAVE_GCM
+    &video_gcm,
+ #endif
+diff --git a/gfx/video_driver.h b/gfx/video_driver.h
+index 7dfc555..fb89fcd 100644
+--- a/gfx/video_driver.h
++++ b/gfx/video_driver.h
+@@ -1351,6 +1351,7 @@ extern video_driver_t video_exynos;
+ extern video_driver_t video_dispmanx;
+ extern video_driver_t video_sunxi;
+ extern video_driver_t video_drm;
++extern video_driver_t video_kmsfb;
+ extern video_driver_t video_xshm;
+ extern video_driver_t video_caca;
+ extern video_driver_t video_gdi;
+diff --git a/qb/config.params.sh b/qb/config.params.sh
+index 963a755..a947a41 100644
+--- a/qb/config.params.sh
++++ b/qb/config.params.sh
+@@ -98,6 +98,7 @@ HAVE_XINERAMA=auto         # Xinerama support.
+ HAVE_KMS=auto              # KMS context support
+ C89_KMS=no
+ HAVE_PLAIN_DRM=no          # Plain DRM video support
++HAVE_KMSFB=no              # KMS dumb-buffer video drawn on the CPU (no GPU needed)
+ HAVE_EXYNOS=no             # Exynos video support
+ HAVE_DISPMANX=no           # Dispmanx video support
+ HAVE_SUNXI=no              # Sunxi video support

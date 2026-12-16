@@ -1,0 +1,11 @@
+# Changes to /etc/bluetooth/main.conf on the board (keep the rest of Debian's file as it is).
+
+[General]
+# The controller reconnects faster.
+FastConnectable = true
+# Accept pairing again a controller that is already known, without asking.
+JustWorksRepairing = always
+
+[Policy]
+# Bluetooth turns itself on at boot.
+AutoEnable = true

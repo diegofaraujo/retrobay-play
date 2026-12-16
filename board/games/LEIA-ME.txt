@@ -1,0 +1,54 @@
+PASTA DE JOGOS DO RETROBAY PLAY
+===============================
+
+Coloque cada jogo na pasta do console dele. Arquivos .zip também funcionam
+(exceto PS1). A tela do videogame mostra os jogos sozinha: o console aparece na tela
+inicial assim que a pasta dele tiver um jogo (volte à tela inicial para atualizar).
+
+Capas (opcional): uma imagem PNG ou JPG com o mesmo nome do jogo numa pasta "covers"
+dentro da pasta do console. Ex.: snes/covers/Meu Jogo.png
+Nomes do fliperama: cps1/names.txt, cps2/names.txt e neogeo/names.txt
+(arquivo<TAB>nome do jogo).
+
+Pasta            Console                          Arquivos             Emulador
+---------------  -------------------------------  -------------------  ----------------
+nes/             Nintendo (NES / Famicom)         .nes .fds .zip       FCEUmm
+snes/            Super Nintendo                   .sfc .smc .zip       Snes9x 2005 (ou 2002)
+megadrive/       Mega Drive / Genesis / 32X       .md .bin .gen .32x   PicoDrive
+mastersystem/    Master System                    .sms .zip            PicoDrive
+gamegear/        Game Gear                        .gg .zip             PicoDrive
+gameboy/         Game Boy                         .gb .zip             Gambatte
+gameboy-color/   Game Boy Color                   .gbc .zip            Gambatte
+gba/             Game Boy Advance                 .gba .zip            gpSP
+ps1/             PlayStation                      .cue+.bin .chd .pbp  PCSX ReARMed
+atari5200/       Atari 5200                       .a52 .bin            a5200
+cps1/            Arcade Capcom CPS1               .zip (fechado)       MAME 2003 (0.78)
+cps2/            Arcade Capcom CPS2               .zip (fechado)       MAME 2003 (0.78)
+neogeo/          Arcade Neo Geo                   .zip (fechado)       FinalBurn Neo
+
+Arcade: NÃO descompacte os .zip; cada um é um jogo inteiro. Os arquivos precisam ser
+da versão certa do emulador (CPS1/CPS2 = MAME 0.78; Neo Geo = FinalBurn Neo), senão o
+jogo não abre. O neogeo.zip (BIOS do Neo Geo) tem de ficar na pasta neogeo/.
+
+Outras pastas
+-------------
+bios/     arquivos de BIOS (opcional; o PS1 e o Atari 5200 rodam sem, mas alguns jogos
+          do PS1 precisam)
+saves/    jogos salvos (criados automaticamente)
+states/   estados salvos (save states)
+screenshots/ capturas de tela
+
+Jogos gratuitos de teste (homebrew, liberados pelos autores): o script
+homebrew/fetch-homebrew.sh do projeto baixa e coloca nas pastas dos consoles.
+Créditos e licenças em HOMEBREW-CREDITS.md.
+
+Use apenas cópias de jogos que você tem (cartuchos/CDs originais) ou jogos
+distribuídos gratuitamente pelos autores.
+
+Tela do videogame (RetroBay Fusion)
+-----------------------------------
+Esquerda/direita escolhem o console, A abre. Na lista: cima/baixo andam (segure
+para correr), L/R pulam de letra, Y marca favorito, A joga, B volta.
+Durante o jogo: botão PS > Menu rápido > Fechar volta para a lista.
+"Controles" na tela inicial conecta um controle novo (segure SHARE + PS nele).
+RetroArch completo (adultos): segure L e R juntos por 3 segundos na tela inicial.

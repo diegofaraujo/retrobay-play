@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copies files from the PC to the BeagleBone over USB.
+# Usage: scripts/bscp <files...> <destination on the board>
+# Example: scripts/bscp game.sfc games/snes/
+# Same settings as scripts/bssh (BEAGLE_HOST, BEAGLE_KEY).
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+dest="${!#}"
+exec scp -q -i "${BEAGLE_KEY:-$HOME/.ssh/beaglebone_ed25519}" -o IdentitiesOnly=yes \
+  -o UserKnownHostsFile="$ROOT/.known_hosts_beagle" \
+  "${@:1:$#-1}" "${BEAGLE_HOST:-beagle@192.168.7.2}:$dest"

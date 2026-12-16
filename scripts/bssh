@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Shortcut to log into the BeagleBone over USB with the board's own SSH key.
+# Usage: scripts/bssh [-t] [command...]      (-t: a terminal, for commands that ask for the sudo password)
+# Settings (environment): BEAGLE_HOST (default beagle@192.168.7.2),
+#   BEAGLE_KEY (default ~/.ssh/beaglebone_ed25519). The board's host key is kept in
+#   .known_hosts_beagle at the project root (not committed).
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+TTY=()
+if [ "${1:-}" = -t ]; then TTY=(-t); shift; fi
+LANG=C.UTF-8 exec ssh "${TTY[@]}" -i "${BEAGLE_KEY:-$HOME/.ssh/beaglebone_ed25519}" -o IdentitiesOnly=yes -o BatchMode=yes \
+  -o UserKnownHostsFile="$ROOT/.known_hosts_beagle" \
+  -o LogLevel=ERROR -o ServerAliveInterval=15 "${BEAGLE_HOST:-beagle@192.168.7.2}" "$@"

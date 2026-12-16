@@ -1,0 +1,15 @@
+# RetroArch for the BeagleBone Black with the "kmsfb" video driver (drawn on the CPU, no Mesa).
+# Starts from the cores' environment and adds only what RetroArch uses on the board:
+# libdrm (display), udev (controllers) and ALSA (sound).
+FROM retrobay-cross:trixie
+
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      libdrm-dev:armhf libudev-dev:armhf libasound2-dev:armhf \
+ && rm -rf /var/lib/apt/lists/*
+
+# A pkg-config that looks for the armhf libraries (RetroArch's configure calls "<prefix>pkg-config").
+RUN printf '%s\n' '#!/bin/sh' \
+      'export PKG_CONFIG_LIBDIR=/usr/lib/arm-linux-gnueabihf/pkgconfig:/usr/share/pkgconfig' \
+      'exec pkgconf "$@"' > /usr/local/bin/arm-linux-gnueabihf-pkg-config \
+ && chmod +x /usr/local/bin/arm-linux-gnueabihf-pkg-config

@@ -1,0 +1,21 @@
+# "Clone" PS4 controllers ask for the controller channel before the link is encrypted. With Secure
+# Simple Pairing (SSP) on, Linux refuses and the controller does not reconnect when PS is pressed. With
+# SSP off (after pairing; the agreed key stays valid and the link is still encrypted), the request
+# waits for the encryption and reconnecting works. bluetoothd turns SSP on when it starts; this service
+# turns it off right after. Pairing a new controller (from RetroBay Fusion's Controllers card, or with
+# "sudo pair-controller.sh") turns SSP back on only while pairing.
+[Unit]
+Description=Turn Bluetooth SSP off so controllers can reconnect
+After=bluetooth.service
+Requires=bluetooth.service
+PartOf=bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# btmgmt hangs forever with its input on /dev/null (systemd's default); with "echo |" it answers and exits.
+ExecStart=/bin/sh -c 'for i in $(seq 1 30); do echo | timeout 5 btmgmt info 2>/dev/null | grep -q "current settings: powered" && break; sleep 1; done; sleep 1; echo | timeout 5 btmgmt ssp off'
+TimeoutStartSec=60
+
+[Install]
+WantedBy=bluetooth.service
