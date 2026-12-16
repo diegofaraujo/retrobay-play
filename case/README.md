@@ -4,7 +4,7 @@
 
 ![Closed case with the name on the lid](preview-closed.png)
 
-A 3D-printed case for the BeagleBone Black, with **RetroBay Play** engraved on the lid. No screws: the lid snaps on by friction and holds the board.
+A 3D-printed case for the BeagleBone Black, with **RetroBay Play** engraved on the lid and the POWER and RESET buttons named. No screws: the lid snaps on by friction and holds the board.
 
 ## Files to print
 
@@ -15,11 +15,11 @@ They are already in printing position; just open them in your slicer.
 | `case-bottom.stl` | 93.2 x 61.4 x 16.8 mm | Bottom, with the pins that hold the board |
 | `case-lid.stl` | 93.2 x 61.4 x 9.9 mm | Lid, printed upside down |
 | `case-buttons.stl` | 3 small pins | Press the POWER, RESET and BOOT buttons through the lid |
-| `case-lid-label.stl` | 52 x 6.6 x 0.6 mm | Only the letters of the name (optional, for a two-colour lid) |
+| `case-lid-label.stl` | 66.6 x 18.7 x 0.6 mm | Only the letters on the lid (optional, for a two-colour lid) |
 
-**The name on the lid** is engraved 0.6 mm into the top face (SN Pro Black font). The lid prints upside down, so the letters sit on the build plate and need no supports.
+**The texts on the lid** (the name, and POWER and RESET right above their pins) are engraved 0.6 mm into the top face (SN Pro Black font). The lid prints upside down, so the letters sit on the build plate and need no supports. POWER and RESET are small (2.5 mm tall): they come out sharpest in two colours.
 
-- **One colour:** print `case-lid.stl` only. The name shows as an engraving.
+- **One colour:** print `case-lid.stl` only. The texts show as an engraving.
 - **Two colours** (a printer with several filaments, such as a Bambu Lab with AMS): open `case-lid.stl` and `case-lid-label.stl` together, accept loading them as a single object with several parts, and pick another filament for the label part.
 
 ## Suggested settings
@@ -43,12 +43,12 @@ The network jack, power jack, USB, HDMI and microSD card stay reachable through 
 
 ## Versions
 
-- **Version 2 (current):** 2.4 mm walls (were 1.2) and 1.6 mm bottom and lid (were 1.2). Around the openings under the board (micro-HDMI, microSD and mini-USB) the wall has an outer recess and thins to 1.2 mm, so the plugs go in as far as in version 1. The lid fit and the pins did not change. Name engraved on the lid.
+- **Version 2 (current):** 2.4 mm walls (were 1.2) and 1.6 mm bottom and lid (were 1.2). Around the openings under the board (micro-HDMI, microSD and mini-USB) the wall has an outer recess and thins to 1.2 mm, so the plugs go in as far as in version 1. The lid fit and the pins did not change. Name and the POWER/RESET buttons engraved on the lid.
 - **Version 1:** thin walls, in `v1-thin-walls/`.
 
 ## Rebuilding the files
 
-The source is OpenSCAD, in `src/`. `./build.sh` regenerates the STL files and `preview-closed.png` inside Docker (Debian trixie, OpenSCAD 2021.01 and the SN Pro font). The name, font, size, position and depth of the label are set in `src/cases/bbb.scad` (`"label"`).
+The source is OpenSCAD, in `src/`. `./build.sh` regenerates the STL files and `preview-closed.png` inside Docker (Debian trixie, OpenSCAD 2021.01 and the SN Pro font). The texts on the lid, with their font, size, position and depth, are set in `src/cases/bbb.scad` (`"labels"`).
 
 ## Credits and license
 

@@ -9,7 +9,7 @@ A quick guide for the whole family: turning it on, picking a game, connecting a 
 ## 1. Turning it on
 
 1. Check that the power supply (5 V, round plug) and the HDMI cable are plugged into the box and the TV.
-2. Press the box's **POWER** button (the little pin printed on the lid).
+2. Press the box's **POWER** button (the little pin with "POWER" written above it on the lid).
 3. Wait for the **"Let's play!"** screen. First the Beagle logo and some Linux text show up; that is normal and takes about a minute. Right before it, the name **RetroBay Play** shows up big for a moment.
 4. Press the **PS** button in the middle of the controller to connect it. The controller's light stays on, steady, when it is connected.
 

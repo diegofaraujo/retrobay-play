@@ -22,8 +22,14 @@ cfg = [
     ["min_z", 4],
     ["max_z", 7.5],
     ["vents", default_vents(board_dim)],
-    // RetroBay Play: name engraved on the lid, between a header slot and the vent
-    ["label", ["RetroBay Play", "SN Pro:style=Black", 5.5, [-1.5, 13.9], 0.6]],
+    // RetroBay Play: texts engraved on the lid: the name, between a header slot and the vent,
+    // and the names of the two buttons at the network-jack end, right above each pin
+    // (the board's POWER button is the one next to the network jack, RESET the one at the edge)
+    ["labels", [
+        ["RetroBay Play", "SN Pro:style=Black", 5.5, [ -1.5,  13.9], 0.6],
+        ["POWER",         "SN Pro:style=Black", 2.6, [-35.1, 18.55], 0.6],
+        ["RESET",         "SN Pro:style=Black", 2.6, [-35.1, 28.05], 0.6],
+    ]],
 ];
 
 mode = "demo";

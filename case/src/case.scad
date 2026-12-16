@@ -135,7 +135,7 @@ module _case_top(case_id, cfg, info, z_offset, buttons_pos_dim) {
         translate([0, 0, -z_offset])
             bounding_box(board_dim, comp_info, breath_padding);
 
-        _lid_label(map_get(cfg, "label"));
+        _lid_labels(map_get(cfg, "labels"));
 
         for (button_pos_dim = buttons_pos_dim) {
             button_pos = button_pos_dim[0];
@@ -148,16 +148,15 @@ module _case_top(case_id, cfg, info, z_offset, buttons_pos_dim) {
     }
 }
 
-/* RetroBay Play change (2026-12-15): text engraved into the outer face of the lid.
- * label = [text, font, size, [x, y], depth]; the lid is printed upside down, so the
- * engraving sits on the build plate and needs no supports. */
-module _lid_label(label) {
-    if (label != []) {
+/* RetroBay Play change (2026-12-15): texts engraved into the outer face of the lid.
+ * labels = [[text, font, size, [x, y], depth], ...], each centered on [x, y]; the lid is
+ * printed upside down, so the engraving sits on the build plate and needs no supports. */
+module _lid_labels(labels) {
+    for (label = labels)
         translate([label[3][0], label[3][1], case_thickness/2 - label[4]])
             linear_extrude(height=label[4] + 1, convexity=4)
                 text(label[0], font=label[1], size=label[2],
                      halign="center", valign="center");
-    }
 }
 
 /* RetroBay Play change: outer recess around the connectors under the board (micro-HDMI, microSD,
@@ -282,10 +281,10 @@ module case(name, cfg, mode="demo") {
             _case_top(case_id, cfg, info, z_offset_top, buttons_pos_dim);
     } else if (mode == "label") {
         // RetroBay Play: just the engraved letters, placed like the "top" part, to load
-        // in the slicer as a second part of the lid and print the name in another color
+        // in the slicer as a second part of the lid and print the texts in another color
         rotate([180, 0, 0])
             intersection() {
-                _lid_label(map_get(cfg, "label"));
+                _lid_labels(map_get(cfg, "labels"));
                 translate([0, 0, case_thickness/2 - 50]) cube(100, center=true);
             }
     } else if (mode == "button") {
